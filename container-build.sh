@@ -28,8 +28,10 @@ zypper -n addrepo http://cdn.opensuse.org/tumbleweed/repo/oss/ oss
 zypper -n addrepo http://cdn.opensuse.org/update/tumbleweed/ update
 retry zypper -n --gpg-auto-import-keys refresh --force
 retry zypper -n install --no-recommends rpm-build
-# "cmake >= 3.20" becomes "cmake>=3.20", the form zypper understands.
-mapfile -t deps < <(rpmspec -q --buildrequires "${defines[@]}" /work/quickshell.spec | tr -d ' ')
+# "cmake >= 3.20" becomes "cmake>=3.20", the form zypper understands. Kept in
+# a variable first so that a spec error stops the script.
+buildrequires=$(rpmspec -q --buildrequires "${defines[@]}" /work/quickshell.spec)
+mapfile -t deps < <(tr -d ' ' <<<"$buildrequires")
 retry zypper -n install --no-recommends "${deps[@]}"
 
 rpm -q libQt6Core6 libQt6Quick6 libQt6WaylandClient6
@@ -41,5 +43,6 @@ rpmbuild -ba "${defines[@]}" \
 	--define "_srcrpmdir /work/out/src" \
 	/work/quickshell.spec
 
-rpm -qp --requires /work/out/*/quickshell-[0-9]*.rpm | grep -i qt6
+# The package must pin the exact Qt version (see qs_requires_eq in the spec).
+rpm -qp --requires /work/out/x86_64/quickshell-[0-9]*.rpm | grep -E '^libQt6Quick6 = [0-9]'
 chown -R "$HOST_UID:$HOST_GID" /work/out

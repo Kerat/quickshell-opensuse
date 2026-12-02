@@ -56,12 +56,15 @@ BuildRequires:  pkgconfig(wayland-scanner)
 BuildRequires:  pkgconfig(xcb)
 
 # Quickshell uses Qt private API: it must run with the exact Qt version it
-# was built against.
-%requires_eq    libQt6Core6
-%requires_eq    libQt6Gui6
-%requires_eq    libQt6Qml6
-%requires_eq    libQt6Quick6
-%requires_eq    libQt6WaylandClient6
+# was built against. Tumbleweed's rpm no longer has %%requires_eq, so this is
+# the same thing: "Requires: <pkg> = <installed version>", or nothing while
+# the package is not installed yet (rpmspec --buildrequires).
+%define qs_requires_eq() %(LC_ALL=C rpm -q --qf 'Requires: %%{NAME} = %%{VERSION}' %1 2>/dev/null | grep '^Requires:' || :)
+%qs_requires_eq libQt6Core6
+%qs_requires_eq libQt6Gui6
+%qs_requires_eq libQt6Qml6
+%qs_requires_eq libQt6Quick6
+%qs_requires_eq libQt6WaylandClient6
 Requires:       qt6-declarative-imports
 Requires:       qt6-wayland
 Recommends:     libQt6Svg6
