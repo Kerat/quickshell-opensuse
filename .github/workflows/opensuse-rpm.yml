@@ -50,7 +50,7 @@ jobs:
       sha: ${{ steps.key.outputs.sha }}
       url: ${{ steps.key.outputs.url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - id: key
         env:
@@ -103,12 +103,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: pkg
 
       # Full history and tags: the RPM version comes from git describe.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ${{ env.SOURCE_REPO }}
           ref: ${{ needs.check.outputs.sha }}
@@ -124,7 +124,7 @@ jobs:
 
       - name: Build log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log
           path: ${{ runner.temp }}/logs/
@@ -183,7 +183,7 @@ jobs:
           EOF
           echo "published: \`$rpm\`" >>"$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ runner.temp }}/site
 
@@ -200,4 +200,4 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
