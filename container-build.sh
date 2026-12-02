@@ -35,6 +35,9 @@ use_repos() {
 }
 zypper -n removerepo --all
 use_repos cdn.opensuse.org || retry use_repos downloadcontent.opensuse.org
+# The image can come from a newer snapshot than the published repository
+# (libsystemd0 newer than the systemd-devel it needs): align it first.
+retry zypper -n dist-upgrade --no-recommends
 retry zypper -n install --no-recommends rpm-build
 # "cmake >= 3.20" becomes "cmake>=3.20", the form zypper understands. Kept in
 # a variable first so that a spec error stops the script.
