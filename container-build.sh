@@ -10,11 +10,12 @@ defines=(
 	--define "qs_commit $QS_COMMIT"
 )
 
-# Mirrors picked by download.opensuse.org can lag behind the metadata they
-# announce ("File ... not found on medium"): retry a few times.
+# While Tumbleweed publishes a snapshot, its repomd.xml can announce files
+# that are not there yet ("File ... not found on medium"): retry for about
+# ten minutes.
 retry() {
 	local i
-	for i in 1 2 3 4; do
+	for i in 1 2 3 4 5 6; do
 		"$@" && return
 		echo "attempt $i failed, retrying: $*" >&2
 		sleep $((i * 30))
@@ -22,11 +23,18 @@ retry() {
 	"$@"
 }
 
-# Only oss and update, through the openSUSE CDN rather than random mirrors.
+# Only oss and update. cdn.opensuse.org redirects most files to a regional
+# mirror and caches that redirect for hours, so a mirror lagging behind the
+# snapshot keeps failing; downloadcontent.opensuse.org is the origin and
+# serves the files itself, so fall back to it.
+use_repos() {
+	zypper -n removerepo oss update >/dev/null 2>&1 || :
+	zypper -n addrepo "http://$1/tumbleweed/repo/oss/" oss
+	zypper -n addrepo "http://$1/update/tumbleweed/" update
+	zypper -n --gpg-auto-import-keys refresh --force
+}
 zypper -n removerepo --all
-zypper -n addrepo http://cdn.opensuse.org/tumbleweed/repo/oss/ oss
-zypper -n addrepo http://cdn.opensuse.org/update/tumbleweed/ update
-retry zypper -n --gpg-auto-import-keys refresh --force
+use_repos cdn.opensuse.org || retry use_repos downloadcontent.opensuse.org
 retry zypper -n install --no-recommends rpm-build
 # "cmake >= 3.20" becomes "cmake>=3.20", the form zypper understands. Kept in
 # a variable first so that a spec error stops the script.
