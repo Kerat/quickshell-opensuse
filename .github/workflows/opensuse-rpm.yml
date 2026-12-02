@@ -1,0 +1,203 @@
+# Builds the openSUSE Tumbleweed RPM of Quickshell with build-rpm.sh and
+# publishes it as a zypper repository on GitHub Pages:
+#
+#   sudo zypper ar -f https://<owner>.github.io/<repo>/quickshell.repo
+#   sudo zypper in quickshell
+#
+# Runs every day and rebuilds the RPM only if upstream master has a new
+# commit or Tumbleweed has a new Qt version (Quickshell depends on its private
+# ABI). A manual run with "force" rebuilds anyway; outside the default branch
+# it builds without publishing.
+#
+# GitHub repository settings (Settings):
+#   Pages > Source: GitHub Actions
+#   Variables: SOURCE_REPO (default quickshell-mirror/quickshell),
+#              SOURCE_REF (default master)
+#   Secrets (optional, to sign the repository): REPO_GPG_PRIVATE_KEY
+#              (armored private key), REPO_GPG_PASSPHRASE
+
+name: openSUSE RPM
+
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if nothing changed
+        type: boolean
+        default: false
+
+concurrency:
+  group: opensuse-rpm
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: ${{ vars.SOURCE_REPO || 'quickshell-mirror/quickshell' }}
+  SOURCE_REF: ${{ vars.SOURCE_REF || 'master' }}
+
+jobs:
+  check:
+    name: Changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      build: ${{ steps.key.outputs.build }}
+      publish: ${{ steps.key.outputs.publish }}
+      key: ${{ steps.key.outputs.key }}
+      sha: ${{ steps.key.outputs.sha }}
+      url: ${{ steps.key.outputs.url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: key
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          sha=$(git ls-remote "https://github.com/$SOURCE_REPO" "$SOURCE_REF" | awk 'NR == 1 { print $1 }')
+          test -n "$sha"
+          qt=$(curl -sfL --retry 3 'https://download.opensuse.org/tumbleweed/repo/oss/x86_64/?P=libQt6Core6-*' \
+            | grep -oE 'libQt6Core6-[0-9][^"<]*\.x86_64\.rpm' | sort -uV | tail -n 1)
+          test -n "$qt"
+          key="$sha $qt"
+
+          url=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url) || {
+            echo "::error::GitHub Pages is not enabled (Settings > Pages > Source: GitHub Actions)"
+            exit 1
+          }
+          url=${url%/}
+          previous=$(curl -sfL "$url/build-key" || true)
+
+          build=false
+          publish=false
+          if [[ $FORCE == true || $key != "$previous" ]]; then
+            build=true
+            if [[ $GITHUB_REF_NAME == "$DEFAULT_BRANCH" ]]; then
+              publish=true
+            fi
+          fi
+          {
+            echo "- source: \`$SOURCE_REPO@$sha\`"
+            echo "- Qt: \`$qt\`"
+            echo "- published: \`${previous:-nothing}\`"
+            echo "- build: **$build**, publish: **$publish**"
+          } >>"$GITHUB_STEP_SUMMARY"
+          {
+            echo "build=$build"
+            echo "publish=$publish"
+            echo "key=$key"
+            echo "sha=$sha"
+            echo "url=$url"
+          } >>"$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pkg
+
+      # Full history and tags: the RPM version comes from git describe.
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ needs.check.outputs.sha }}
+          path: src
+          fetch-depth: 0
+
+      # The run number is the release: it goes up when only Qt changed.
+      - name: Build the RPM
+        env:
+          ENGINE: docker
+          RELEASE_SUFFIX: ${{ github.run_number }}
+        run: pkg/build-rpm.sh -o "$RUNNER_TEMP/rpms" -l "$RUNNER_TEMP/logs" src
+
+      - name: Build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: ignore
+
+      - name: Zypper repository
+        env:
+          URL: ${{ needs.check.outputs.url }}
+          KEY: ${{ needs.check.outputs.key }}
+          GPG_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.REPO_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq createrepo-c >/dev/null
+
+          site=$RUNNER_TEMP/site
+          mkdir -p "$site"
+          cp -r "$RUNNER_TEMP"/rpms/* "$site"/
+          createrepo_c "$site"
+
+          gpgcheck=0
+          if [[ -n $GPG_KEY ]]; then
+            export GNUPGHOME=$(mktemp -d)
+            gpg --batch --import <<<"$GPG_KEY"
+            gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
+              --detach-sign --armor "$site/repodata/repomd.xml"
+            gpg --batch --export --armor >"$site/repodata/repomd.xml.key"
+            gpgcheck=1
+          fi
+
+          cat >"$site/quickshell.repo" <<EOF
+          [quickshell]
+          name=Quickshell (openSUSE Tumbleweed)
+          type=rpm-md
+          baseurl=$URL/
+          enabled=1
+          autorefresh=1
+          gpgcheck=$gpgcheck
+          EOF
+          if [[ $gpgcheck == 1 ]]; then
+            echo "gpgkey=$URL/repodata/repomd.xml.key" >>"$site/quickshell.repo"
+          fi
+          sed -i 's/^ *//' "$site/quickshell.repo"
+
+          printf '%s\n' "$KEY" >"$site/build-key"
+          rpm=$(cd "$site" && ls x86_64/quickshell-[0-9]*.rpm)
+          cat >"$site/index.html" <<EOF
+          <!doctype html>
+          <meta charset="utf-8">
+          <title>Quickshell for openSUSE</title>
+          <h1>Quickshell for openSUSE Tumbleweed</h1>
+          <pre>sudo zypper ar -f $URL/quickshell.repo
+          sudo zypper in quickshell</pre>
+          <p>Package: <a href="$rpm">$rpm</a></p>
+          EOF
+          echo "published: \`$rpm\`" >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    name: Publish
+    needs: [check, build]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
